@@ -8375,6 +8375,39 @@ private slots:
         }
     }
 
+    void thumbnailResponsesFinishOnTheirOwnThread()
+    {
+        // Qt's pixmap reader deletes a response as soon as finished() reaches it,
+        // so emitting finished() from a pool thread let the response be freed
+        // under the emitting worker (#283).
+        QTemporaryDir dir;
+        const QString picture = dir.filePath("pic.png");
+        QImage img(64, 64, QImage::Format_RGB32);
+        img.fill(Qt::green);
+        QVERIFY(img.save(picture, "PNG"));
+
+        Thumbnails thumbnails(dir.filePath("cache"), {dir.path()}, {}, 10000);
+        ThumbnailProvider provider(&thumbnails);
+        const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(picture));
+        const QStringList ids = {
+            "128/1/image%2Fpng/" + encoded,
+            "cached/128/128/1/" + encoded,
+            "sharp/512/1/image%2Fpng/" + encoded,
+            "unrecognized",
+        };
+        for (int round = 0; round < 50; ++round) {
+            for (const QString &id : ids) {
+                auto *r = provider.requestImageResponse(id, {});
+                QThread *emittedOn = nullptr;
+                QObject::connect(r, &QQuickImageResponse::finished, r,
+                                 [&emittedOn] { emittedOn = QThread::currentThread(); }, Qt::DirectConnection);
+                QObject::connect(r, &QQuickImageResponse::finished, r, &QObject::deleteLater);
+                QTRY_VERIFY(emittedOn);
+                QCOMPARE(emittedOn, QThread::currentThread());
+            }
+        }
+    }
+
     void previewerPicksAViewerForEachType()
     {
         QCOMPARE(Previewer::viewerFor("image/png", false), QString("image"));

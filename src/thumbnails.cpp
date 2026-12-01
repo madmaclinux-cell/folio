@@ -712,11 +712,18 @@ public:
     void cancel() override { m_cancelled->store(true, std::memory_order_relaxed); }
     std::shared_ptr<std::atomic_bool> cancelled() const { return m_cancelled; }
 
+    // Called from a pool thread, but finished() is emitted on the response's
+    // own thread. Qt's pixmap reader answers finished() with deleteLater() on
+    // that thread, so emitting it from the worker let the response be freed
+    // while the worker was still inside the emit (#283). Once this returns,
+    // the worker never touches the response again.
     void finish(QImage image, const QString &error = {}) {
-        m_image = std::move(image);
-        if (m_image.isNull())
-            m_error = error.isEmpty() ? QStringLiteral("No thumbnail") : error;
-        emit finished();
+        QMetaObject::invokeMethod(this, [this, image = std::move(image), error]() mutable {
+            m_image = std::move(image);
+            if (m_image.isNull())
+                m_error = error.isEmpty() ? QStringLiteral("No thumbnail") : error;
+            emit finished();
+        }, Qt::QueuedConnection);
     }
 
     QQuickTextureFactory *textureFactory() const override {
