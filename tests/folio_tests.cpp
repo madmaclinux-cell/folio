@@ -8277,12 +8277,15 @@ private slots:
         Thumbnails thumbnails(dir.filePath("cache"), {dir.path()}, {}, 10000);
         ThumbnailProvider provider(&thumbnails);
         QList<QQuickImageResponse *> busy;
-        QList<int> finished(clips.size(), 0);
+        // Shared, not on the stack: if a check below fails and returns early, a
+        // finished() still queued for a cancelled response must not land in a
+        // later test and write into this function's dead frame.
+        const auto finished = std::make_shared<QList<int>>(clips.size(), 0);
         for (int i = 0; i < clips.size(); ++i) {
             const QString id = "128/1/application%2Fx-slow-cancel/"
                                + QString::fromUtf8(QUrl::toPercentEncoding(clips[i]));
             auto *r = provider.requestImageResponse(id, {});
-            QObject::connect(r, &QQuickImageResponse::finished, r, [&, i] { finished[i] = 1; });
+            QObject::connect(r, &QQuickImageResponse::finished, r, [finished, i] { (*finished)[i] = 1; });
             busy << r;
         }
         // Wait for at least one helper process to start and record its child PID.
@@ -8305,7 +8308,7 @@ private slots:
         QVERIFY(fast->errorString().isEmpty());
         fast->deleteLater();
 
-        QTRY_VERIFY(std::all_of(finished.begin(), finished.end(), [](int v) { return v == 1; }));
+        QTRY_VERIFY(std::all_of(finished->begin(), finished->end(), [](int v) { return v == 1; }));
         for (auto *r : busy)
             r->deleteLater();
         QTRY_VERIFY(ended(childPid));
@@ -8398,12 +8401,12 @@ private slots:
         for (int round = 0; round < 50; ++round) {
             for (const QString &id : ids) {
                 auto *r = provider.requestImageResponse(id, {});
-                QThread *emittedOn = nullptr;
+                const auto emittedOn = std::make_shared<QThread *>(nullptr);
                 QObject::connect(r, &QQuickImageResponse::finished, r,
-                                 [&emittedOn] { emittedOn = QThread::currentThread(); }, Qt::DirectConnection);
+                                 [emittedOn] { *emittedOn = QThread::currentThread(); }, Qt::DirectConnection);
                 QObject::connect(r, &QQuickImageResponse::finished, r, &QObject::deleteLater);
-                QTRY_VERIFY(emittedOn);
-                QCOMPARE(emittedOn, QThread::currentThread());
+                QTRY_VERIFY(*emittedOn);
+                QCOMPARE(*emittedOn, QThread::currentThread());
             }
         }
     }
